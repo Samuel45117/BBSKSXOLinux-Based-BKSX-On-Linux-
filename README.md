@@ -43,5 +43,5 @@ Releases e testes
 
 - Use `./make-release.sh` para gerar um tarball em `releases/` contendo `artifacts/`, logs e `BUILD-KERNEL.md`.
 - Assine o release com `./sign-artifacts.sh <releases/<file>.tar.gz>` (requere GnuPG). Verifique com `./verify-signature.sh`.
-- Para testes rápidos em QEMU, veja `./test-kernel-qemu.sh` (é necessário QEMU e possivelmente um initramfs ou disco com rootfs).
+- Para testes rápidos em QEMU, veja `./test-kernel-qemu.sh` e os novos scripts `build-initramfs.sh` / `run-qemu-initramfs.sh` (é necessário QEMU e possivelmente um initramfs ou disco com rootfs). Use `./build-initramfs.sh` para criar `initramfs.cpio.gz` — ele inclui `python3` e `shell.py` como `/bb-shell.py` e executa-o como init. Em seguida rode `./run-qemu-initramfs.sh --run` para iniciar o kernel com o initramfs e abrir o shell na serial (console=ttyS0).
 - As notas de release estão em `RELEASE_NOTES.md`.
