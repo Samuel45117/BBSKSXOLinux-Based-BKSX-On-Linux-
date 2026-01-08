@@ -107,25 +107,58 @@ fi
 cp shell.py "$WORKDIR/bb-shell.py"
 chmod +x "$WORKDIR/bb-shell.py"
 
-# Compilar e incluir um exemplo ELF (.bef) para testes se houver gcc
-if [ -f "example/hello.c" ] && command -v gcc >/dev/null 2>&1; then
-  echo "Compilando example/hello.c..."
-  TMP_OUT=/tmp/hello.bef
-  gcc -o "$TMP_OUT" example/hello.c || true
-  if [ -f "$TMP_OUT" ]; then
-    sudo mkdir -p "$WORKDIR/bin"
-    sudo cp "$TMP_OUT" "$WORKDIR/bin/hello.bef" || true
-    sudo chmod +x "$WORKDIR/bin/hello.bef" || true
-    # Copiar dependências do binário
-    echo "Incluir dependências de hello.bef"
-    ldd "$TMP_OUT" | awk '/=>/ {print $(NF-1)}; /ld-linux/ {print $1}' | while read -r lib; do
-      if [ -n "$lib" ] && [ -e "$lib" ]; then
-        sudo cp --parents -L "$lib" "$WORKDIR/" || true
+# Compilar e incluir exemplos ELF (.bef) para testes se houver gcc
+EXAMPLES=(
+  "example/hello.c:hello.bef"
+  "example/calc.c:calc.bef"
+  "example/sum.c:sum.bef"
+  "example/echoargs.c:echoargs.bef"
+)
+if command -v gcc >/dev/null 2>&1; then
+  for pair in "${EXAMPLES[@]}"; do
+    SRC=${pair%%:*}
+    OUT=${pair##*:}
+    if [ -f "$SRC" ]; then
+      echo "Compilando $SRC..."
+      TMP_OUT=/tmp/$OUT
+      # tentar link estático como preferência, cair para dinâmico se falhar
+      gcc -static -O2 -s -o "$TMP_OUT" "$SRC" 2>/tmp/gcc-output.log || gcc -O2 -s -o "$TMP_OUT" "$SRC" 2>>/tmp/gcc-output.log || true
+      if [ -f "$TMP_OUT" ]; then
+        sudo mkdir -p "$WORKDIR/bin"
+        sudo cp "$TMP_OUT" "$WORKDIR/bin/$OUT" || true
+        sudo chmod +x "$WORKDIR/bin/$OUT" || true
+        echo "Incluido $OUT"
+        # se não for static, copiar dependências
+        if ! file "$TMP_OUT" | grep -q 'statically linked'; then
+          echo "Incluindo dependências para $OUT"
+          ldd "$TMP_OUT" | awk '/=>/ {print $(NF-1)}; /ld-linux/ {print $1}' | while read -r lib; do
+            if [ -n "$lib" ] && [ -e "$lib" ]; then
+              sudo cp --parents -L "$lib" "$WORKDIR/" || true
+            fi
+          done
+        fi
+      else
+        echo "Falha ao compilar $SRC; ver /tmp/gcc-output.log" || true
       fi
-    done
-  else
-    echo "Falha ao compilar example/hello.c; gcc pode estar faltando libs estáticas ou falha de link" || true
+    fi
+  done
+fi
+
+# Opcional: embutir gcc inteiro no initramfs (INCLUDE_GCC=1) — reduzido, pode aumentar o tamanho
+if [ "${INCLUDE_GCC:-0}" = "1" ] && command -v gcc >/dev/null 2>&1; then
+  echo "Incluindo gcc no initramfs (opcional, aumenta bastante o tamanho)..."
+  sudo cp --parents "$(command -v gcc)" "$WORKDIR/" || true
+  ldd "$(command -v gcc)" | awk '/=>/ {print $(NF-1)}; /ld-linux/ {print $1}' | while read -r lib; do
+    if [ -n "$lib" ] && [ -e "$lib" ]; then
+      sudo cp --parents -L "$lib" "$WORKDIR/" || true
+    fi
+  done
+  if [ -d "/usr/lib/gcc" ]; then
+    sudo mkdir -p "$WORKDIR/usr/lib"
+    sudo cp -a /usr/lib/gcc "$WORKDIR/usr/lib/" || true
   fi
+  # gcc também costuma precisar de includes/headers ao compilar dentro do initramfs;
+  # não copiamos headers por padrão porque isso aumenta ainda mais o tamanho.
 fi
 
 # Optionally create a Python diagnostics script for boot-time debugging
