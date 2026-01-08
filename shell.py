@@ -20,7 +20,38 @@ class FileSystem:
                 'content': b''
             })
         self.current_dir = '/'
-    
+
+    def find_by_fullpath(self, fullpath):
+        """Buscar item a partir de um caminho absoluto ou relativo.
+        Retorna a entrada correspondente ou None.
+        """
+        if not fullpath:
+            return None
+        # Normalizar caminho
+        path = fullpath
+        if not path.startswith('/'):
+            # relativo ao current_dir
+            base = self.current_dir.rstrip('/')
+            if base == '':
+                path = '/' + path
+            else:
+                path = base + '/' + path
+        # remover '//'
+        while '//' in path:
+            path = path.replace('//', '/')
+        name = os.path.basename(path)
+        dirpath = os.path.dirname(path)
+        if dirpath == '':
+            dirpath = '/'
+        # garantir que dirpath não termine com '/' a menos que seja raiz
+        if dirpath != '/' and dirpath.endswith('/'):
+            dirpath = dirpath.rstrip('/')
+        for e in self.entries:
+            if e['type'] == 0:
+                continue
+            if e['name'].lower() == name.lower() and e['path'] == dirpath:
+                return e
+        return None    
     def find_slot(self):
         for i, entry in enumerate(self.entries):
             if entry['type'] == 0:
@@ -288,6 +319,7 @@ class BKSXShell:
     def cmd_run(self, args):
         """run <arquivo> [args] -- executa um arquivo (idealmente um ELF .bef)
         grava o conteúdo binário em um arquivo temporário e o executa.
+        Aceita caminhos relativos/absolutos.
         """
         if not args:
             print("Uso: run <arquivo.bef> [args]")
@@ -296,7 +328,13 @@ class BKSXShell:
         filename = parts[0]
         extra = parts[1:]
 
-        file_entry = self.fs.find_item(filename, 1)
+        # Suporta caminho (relativo/absoluto)
+        file_entry = None
+        if '/' in filename:
+            file_entry = self.fs.find_by_fullpath(filename)
+        else:
+            file_entry = self.fs.find_item(filename, 1)
+
         if not file_entry:
             print("Arquivo nao encontrado")
             return
@@ -308,12 +346,26 @@ class BKSXShell:
 
         import tempfile
         try:
-            fd, path = tempfile.mkstemp(prefix='bksx_exec_', suffix='_'+filename)
+            fd, path = tempfile.mkstemp(prefix='bksx_exec_', suffix='_'+os.path.basename(filename))
             # escrever bytes (se for str, codificar)
             data_to_write = content if isinstance(content, (bytes, bytearray)) else str(content).encode('utf-8')
             os.write(fd, data_to_write)
             os.close(fd)
             os.chmod(path, 0o755)
+
+            # Diagnóstico: tentar rodar ldd para listar dependências (se disponível)
+            try:
+                p = subprocess.run(['ldd', path], capture_output=True, text=True, check=False)
+                print("--- ldd output ---")
+                if p.stdout:
+                    print(p.stdout)
+                if p.stderr:
+                    print(p.stderr)
+            except FileNotFoundError:
+                print("Aviso: 'ldd' nao disponível para diagnóstico")
+            except Exception:
+                print("Erro ao executar ldd para diagnostico")
+
             print(f"Executando {filename} ...")
             ret = subprocess.call([path] + extra)
             print(f"Processo finalizado com código {ret}")
