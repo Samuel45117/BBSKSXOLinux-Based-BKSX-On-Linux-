@@ -117,20 +117,20 @@ EXAMPLES=(
 if command -v gcc >/dev/null 2>&1; then
   for pair in "${EXAMPLES[@]}"; do
     SRC=${pair%%:*}
-    OUT=${pair##*:}
+    OUTNAME=${pair##*:}
     if [ -f "$SRC" ]; then
       echo "Compilando $SRC..."
-      TMP_OUT=/tmp/$OUT
+      TMP_OUT=/tmp/$OUTNAME
       # tentar link estático como preferência, cair para dinâmico se falhar
       gcc -static -O2 -s -o "$TMP_OUT" "$SRC" 2>/tmp/gcc-output.log || gcc -O2 -s -o "$TMP_OUT" "$SRC" 2>>/tmp/gcc-output.log || true
       if [ -f "$TMP_OUT" ]; then
         sudo mkdir -p "$WORKDIR/bin"
-        sudo cp "$TMP_OUT" "$WORKDIR/bin/$OUT" || true
-        sudo chmod +x "$WORKDIR/bin/$OUT" || true
-        echo "Incluido $OUT"
+        sudo cp "$TMP_OUT" "$WORKDIR/bin/$OUTNAME" || true
+        sudo chmod +x "$WORKDIR/bin/$OUTNAME" || true
+        echo "Incluido $OUTNAME"
         # se não for static, copiar dependências
         if ! file "$TMP_OUT" | grep -q 'statically linked'; then
-          echo "Incluindo dependências para $OUT"
+          echo "Incluindo dependências para $OUTNAME"
           ldd "$TMP_OUT" | awk '/=>/ {print $(NF-1)}; /ld-linux/ {print $1}' | while read -r lib; do
             if [ -n "$lib" ] && [ -e "$lib" ]; then
               sudo cp --parents -L "$lib" "$WORKDIR/" || true
@@ -388,6 +388,19 @@ if /bin/busybox route >/dev/null 2>&1; then
   /bin/busybox route -n || true
 elif /bin/busybox ip >/dev/null 2>&1; then
   /bin/busybox ip route || true
+fi
+
+# Mostrar conteúdo de /bin para confirmar exemplos incluídos
+echo "--- /bin contents (from initramfs) ---"
+ls -la /bin || true
+# também mostrar arquivo e ldd para arquivos .bef para diagnóstico
+if command -v file >/dev/null 2>&1; then
+  for f in /bin/*.bef; do
+    # pular se o glob não encontrou nada
+    [ -e "$f" ] || continue
+    echo "file: $f"; file "$f" || true
+    echo "ldd: $f"; ldd "$f" 2>&1 || true
+  done
 fi
 
 

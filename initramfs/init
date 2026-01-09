@@ -1,0 +1,177 @@
+#!/bin/sh
+set -e
+
+# PATH básico
+export PATH=/bin:/usr/bin
+
+# Garantir /dev e montar pseudo-fs
+mkdir -p /dev /proc /sys /tmp
+chmod 755 /dev
+
+# Preferir busybox mount se disponível
+if [ -x /bin/mount ]; then
+  /bin/mount -t devtmpfs devtmpfs /dev || true
+  /bin/mount -t proc proc /proc || true
+  /bin/mount -t sysfs sys /sys || true
+  /bin/mount -t tmpfs tmpfs /tmp || true
+else
+  mount -t devtmpfs devtmpfs /dev || true
+  mount -t proc proc /proc || true
+  mount -t sysfs sys /sys || true
+  mount -t tmpfs tmpfs /tmp || true
+fi
+
+# Criar nós de dispositivo se necessário (fallback)
+if [ ! -e /dev/urandom ]; then
+  if [ -x /bin/busybox ]; then
+    /bin/busybox mknod -m 622 /dev/console c 5 1 || true
+    /bin/busybox mknod -m 666 /dev/null c 1 3 || true
+    /bin/busybox mknod -m 666 /dev/zero c 1 5 || true
+    /bin/busybox mknod -m 666 /dev/ttyS0 c 4 64 || true
+    /bin/busybox mknod -m 444 /dev/urandom c 1 9 || true
+    /bin/busybox mknod -m 444 /dev/random c 1 8 || true
+  else
+    mknod -m 622 /dev/console c 5 1 || true
+    mknod -m 666 /dev/null c 1 3 || true
+    mknod -m 666 /dev/zero c 1 5 || true
+    mknod -m 666 /dev/ttyS0 c 4 64 || true
+    mknod -m 444 /dev/urandom c 1 9 || true
+    mknod -m 444 /dev/random c 1 8 || true
+  fi
+fi
+
+# Tentar configurar rede automaticamente (DHCP) para permitir downloads
+# Utiliza BusyBox (udhcpc/ifconfig/ip) quando disponível; escreve um
+# /etc/resolv.conf com um nameserver padrão se DHCP não fornecer resolução.
+echo "Tentando configurar rede (DHCP)..."
+if [ -x /bin/busybox ]; then
+  # subir interface
+  if /bin/busybox ip link show eth0 >/dev/null 2>&1; then
+    /bin/busybox ip link set eth0 up || /bin/busybox ifconfig eth0 up || true
+  else
+    /bin/busybox ifconfig eth0 up >/dev/null 2>&1 || true
+  fi
+
+  # tentar DHCP com udhcpc (timeout 4 tentativas)
+  if /bin/busybox udhcpc --help >/dev/null 2>&1; then
+    /bin/busybox udhcpc -i eth0 -t 4 -q || true
+  fi
+fi
+
+# garantir /etc e um resolv.conf mínimo se não houver resolução
+mkdir -p /etc || true
+if [ ! -s /etc/resolv.conf ]; then
+  echo "nameserver 8.8.8.8" >/etc/resolv.conf || true
+fi
+
+# Mostrar resolv.conf e diagnósticos de rede para facilitar depuração
+echo "--- /etc/resolv.conf ---"
+cat /etc/resolv.conf || true
+echo "------------------------"
+
+echo "--- ping 8.8.8.8 (conectividade IP) ---"
+if /bin/busybox ping -c 2 -W 1 8.8.8.8 >/tmp/ping8.out 2>&1; then
+  cat /tmp/ping8.out || true
+else
+  cat /tmp/ping8.out || true
+fi
+
+echo "--- ping python.org (DNS) ---"
+if /bin/busybox ping -c 2 -W 2 python.org >/tmp/pingname.out 2>&1; then
+  cat /tmp/pingname.out || true
+else
+  cat /tmp/pingname.out || true
+fi
+
+echo "--- ip addr show eth0 ---"
+/bin/busybox ip addr show eth0 2>/dev/null || /bin/busybox ifconfig eth0 2>/dev/null || true
+
+echo "--- ip route ---"
+/bin/busybox ip route 2>/dev/null || /bin/busybox route 2>/dev/null || true
+
+
+# Se houver uma cópia da stdlib Python, exportar PYTHONHOME e PYTHONPATH
+# Detectar automaticamente um prefix que contém a stdlib; procurar pela
+# presença de 'lib/python3.12/encodings' em locais comuns. Isso evita que
+# o script init gerado dependa do caminho de build do sistema e falhe ao
+# localizar 'encodings' em runtime.
+if [ -z "$PY_PREFIX" ]; then
+  for cand in /home/*/.python/current /usr/local/python/3.12.1 /usr/local /opt/python* /; do
+    if [ -d "$cand/lib/python3.12/encodings" ]; then
+      PY_PREFIX="$cand"
+      break
+    fi
+  done
+fi
+
+if [ -n "$PY_PREFIX" ] && [ -d "$PY_PREFIX/lib/python3.12/encodings" ]; then
+  export PYTHONHOME="$PY_PREFIX"
+  export PYTHONPATH="$PY_PREFIX/lib/python3.12:$PY_PREFIX/lib/python3.12/lib-dynload"
+  echo "Usando stdlib Python em: $PY_PREFIX"
+else
+  echo "Aviso: não foi detectada stdlib Python com 'encodings' — Python pode falhar" >&2
+fi
+
+# Gerar diagnóstico detalhado antes de tentar executar o Python
+if [ -x /usr/bin/python-diagnostics.sh ]; then
+  echo "Gerando diagnóstico Python..."
+  /usr/bin/python-diagnostics.sh >/tmp/python-diagnostic.log 2>&1 || true
+  echo "Diagnóstico escrito em /tmp/python-diagnostic.log"
+  echo "----- Início do diagnóstico (cat) -----"
+  cat /tmp/python-diagnostic.log || true
+  echo "----- Fim do diagnóstico -----"
+fi
+
+# Tentar configurar rede via DHCP (eth0) usando BusyBox udhcpc, se disponível
+echo "Tentando configurar rede (DHCP em eth0)..."
+# subir interface (fallback, caso ifconfig/ip esteja disponível no BusyBox)
+/bin/busybox ifconfig eth0 up 2>/dev/null || true
+# tentar obter IP via udhcpc (pode falhar sem suporte)
+/bin/busybox udhcpc -i eth0 -n -q >/tmp/udhcpc.log 2>&1 || true
+echo "--- udhcpc output ---"
+cat /tmp/udhcpc.log || true
+# mostrar configuração de rede e resolv
+/bin/busybox ifconfig || true
+echo "--- /etc/resolv.conf ---"
+cat /etc/resolv.conf || true
+
+# Testes adicionais de conectividade para diagnóstico
+echo "--- Teste de conectividade ---"
+/bin/busybox ping -c 1 -W 2 8.8.8.8 >/tmp/ping_ip.log 2>&1 || true
+/bin/busybox ping -c 1 -W 2 python.org >/tmp/ping_host.log 2>&1 || true
+cat /tmp/ping_ip.log || true
+cat /tmp/ping_host.log || true
+# rota
+if /bin/busybox route >/dev/null 2>&1; then
+  /bin/busybox route -n || true
+elif /bin/busybox ip >/dev/null 2>&1; then
+  /bin/busybox ip route || true
+fi
+
+# Mostrar conteúdo de /bin para confirmar exemplos incluídos
+echo "--- /bin contents (from initramfs) ---"
+ls -la /bin || true
+# também mostrar arquivo e ldd para arquivos .bef para diagnóstico
+if command -v file >/dev/null 2>&1; then
+  for f in /bin/*.bef 2>/dev/null; do
+    echo "file: $f"; file "$f" || true
+    echo "ldd: $f"; ldd "$f" 2>&1 || true
+  done
+fi
+
+
+# Tentar executar o shell Python como PID 1, com timeout e fallback
+if [ -x /usr/bin/python3 ]; then
+  echo "Init: tentando iniciar Python shell..."
+  /usr/bin/python3 /bb-shell.py || true
+  echo "Python shell terminou ou falhou; caindo para BusyBox sh"
+fi
+
+# Fallback: executar BusyBox shell como init (mantém o sistema vivo)
+if [ -x /bin/sh ]; then
+  echo "Iniciando BusyBox shell (PID 1).";
+  exec /bin/sh
+else
+  echo "Nenhum shell disponível; entrando em loop logger.";
+  while true; do sleep 60; done
+fi
