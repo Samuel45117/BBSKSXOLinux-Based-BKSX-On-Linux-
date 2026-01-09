@@ -156,6 +156,14 @@ if [ "${INCLUDE_GCC:-0}" = "1" ] && command -v gcc >/dev/null 2>&1; then
   if [ -d "/usr/lib/gcc" ]; then
     sudo mkdir -p "$WORKDIR/usr/lib"
     sudo cp -a /usr/lib/gcc "$WORKDIR/usr/lib/" || true
+    # Copiar dependências para binários dentro de /usr/lib/gcc (ex: cc1)
+    find /usr/lib/gcc -type f -executable 2>/dev/null | while read -r exe; do
+      ldd "$exe" 2>/dev/null | awk '/=>/ {print $(NF-1)}; /ld-linux/ {print $1}' | while read -r lib; do
+        if [ -n "$lib" ] && [ -e "$lib" ]; then
+          sudo cp --parents -L "$lib" "$WORKDIR/" || true
+        fi
+      done
+    done
   fi
   # gcc também costuma precisar de includes/headers ao compilar dentro do initramfs;
   # não copiamos headers por padrão porque isso aumenta ainda mais o tamanho.

@@ -6,6 +6,8 @@ import urllib.parse
 import subprocess
 import traceback
 import shutil
+import shlex
+import tempfile
 
 class FileSystem:
     def __init__(self):
@@ -88,7 +90,7 @@ class FileSystem:
                 entry['type'] = 0
                 entry['name'] = ''
                 entry['path'] = ''
-                entry['content'] = ''
+                entry['content'] = b''
                 return True
         return False
 
@@ -96,6 +98,30 @@ class BKSXShell:
     def __init__(self):
         self.fs = FileSystem()
         self.running = True
+        # importa .bef do sistema real (ex: /bin, initramfs/bin)
+        for real_dir in ['/bin', 'initramfs/bin', 'initramfs/usr/bin']:
+            try:
+                if os.path.isdir(real_dir):
+                    for fname in os.listdir(real_dir):
+                        if fname.endswith('.bef'):
+                            fpath = os.path.join(real_dir, fname)
+                            try:
+                                with open(fpath, 'rb') as f:
+                                    data = f.read()
+                                # garantir pasta /bin na FS em memoria
+                                bin_dir = self.fs.find_item('bin', 2)
+                                if not bin_dir:
+                                    slot = self.fs.find_slot()
+                                    if slot != -1:
+                                        self.fs.entries[slot] = {'type':2,'name':'bin','path':'/','content':''}
+                                        bin_dir = self.fs.find_item('bin',2)
+                                slot = self.fs.find_slot()
+                                if slot != -1:
+                                    self.fs.entries[slot] = {'type':1,'name':fname,'path':'/bin','content':data}
+                            except Exception:
+                                pass
+            except Exception:
+                pass
     
     def clear_screen(self):
         os.system('cls' if os.name == 'nt' else 'clear')
@@ -146,6 +172,8 @@ class BKSXShell:
             self.cmd_bhd(args)
         elif self.compare_cmd(cmd, 'run'):
             self.cmd_run(args)
+        elif self.compare_cmd(cmd, 'gcc'):
+            self.cmd_gcc(args)
         elif self.compare_cmd(cmd, 'reboot'):
             self.cmd_reboot()
         elif self.compare_cmd(cmd, 'rm'):
@@ -161,6 +189,7 @@ class BKSXShell:
         print(" bae - Editor")
         print(" bhd - Baixa URL para pasta")
         print(" run - Executa .bef (ELF)")
+        print(" gcc - Invoca o compilador gcc (se disponível)")
         print(" show - Ver conteudo")
         print(" mkdir - Criar pasta")
         print(" cd - Entrar pasta")
@@ -185,14 +214,22 @@ class BKSXShell:
             filename = filename[:31]
         
         print("\nEditor BAE - Digite o conteudo (linha vazia para finalizar)")
+        print("(DICA: Shift+Enter não é detectável no terminal; para inserir uma linha vazia digite um único espaço e Enter. Pressione Enter sem digitar nada para salvar.)")
         print("-----------------------------------------------------------")
         
         lines = []
         while True:
             try:
                 line = input()
+                # comportamento desejado:
+                #  - linha vazia ("") => finalizar e salvar
+                #  - linha contendo apenas um espaço (" ") => inserir uma linha vazia e continuar (simula Shift+Enter)
+                #  - qualquer outro conteúdo => adicionar normalmente
                 if line == '':
                     break
+                if line == ' ':
+                    lines.append('')
+                    continue
                 lines.append(line)
             except (EOFError, KeyboardInterrupt):
                 print()
@@ -311,6 +348,111 @@ class BKSXShell:
         else:
             print(content)
     
+    def cmd_gcc(self, args):
+        """gcc [args] - Invoca o gcc. Se argumentos referenciam fontes na FS em memoria,
+        eles sao escritos em arquivos temporarios e passados ao gcc.
+        Se -o for usado e gerar um binario, o resultado e importado para a FS em memoria.
+        """
+        if not args:
+            print("Uso: gcc <opcoes> <fonte.c> ...")
+            return
+        parts = shlex.split(args)
+        temp_files = []
+        out_file = None
+        # detectar -o
+        for i, p in enumerate(parts):
+            if p == '-o' and i+1 < len(parts):
+                out_file = parts[i+1]
+        # substituir fontes presentes na FS por arquivos temporarios
+        for i, part in enumerate(parts):
+            if part.startswith('-'):
+                continue
+            entry = None
+            if '/' in part:
+                entry = self.fs.find_by_fullpath(part)
+            else:
+                entry = self.fs.find_item(part, 1)
+            if entry:
+                try:
+                    fd, path = tempfile.mkstemp(prefix='bksx_gcc_src_', suffix='_'+entry['name'])
+                    os.write(fd, entry['content'] if isinstance(entry['content'], (bytes, bytearray)) else str(entry['content']).encode('utf-8'))
+                    os.close(fd)
+                    temp_files.append(path)
+                    parts[i] = path
+                except Exception as e:
+                    print(f"Falha ao preparar fonte {part}: {e}")
+        # rodar gcc
+        try:
+            p = subprocess.run(['gcc'] + parts, capture_output=True, text=True)
+            if p.stdout:
+                print(p.stdout)
+            if p.stderr:
+                print(p.stderr)
+
+            # detectar problema clássico: 'cannot execute cc1' (gcc sem helpers)
+            if p.returncode != 0 and p.stderr and 'cc1' in p.stderr:
+                print("Aviso: gcc retornou erro relacionado a 'cc1' — o compilador parece incompleto neste ambiente.")
+                # tentar localizar cc1 e executar com -B <dir> como fallback
+                try:
+                    pr = subprocess.run(['gcc', '-print-prog-name=cc1'], capture_output=True, text=True)
+                    cc1_path = pr.stdout.strip() or pr.stderr.strip()
+                    if cc1_path and os.path.exists(cc1_path):
+                        bdir = os.path.dirname(cc1_path)
+                        print(f"Tentando fallback com -B {bdir} ...")
+                        p2 = subprocess.run(['gcc','-B', bdir] + parts, capture_output=True, text=True)
+                        if p2.stdout:
+                            print(p2.stdout)
+                        if p2.stderr:
+                            print(p2.stderr)
+                        if p2.returncode == 0:
+                            p = p2
+                        else:
+                            print("Fallback com -B falhou; compilador ainda incompleto ou outros arquivos necessários ausentes.")
+                    else:
+                        print("Não foi possível localizar 'cc1' no sistema (gcc -print-prog-name=cc1 não retornou caminho válido)")
+                except Exception:
+                    print("Erro ao tentar detectar/usar cc1 para fallback")
+
+            # se -o produziu arquivo, importar para FS em memoria
+            if out_file and p.returncode == 0:
+                out_path = out_file
+                if not os.path.isabs(out_path):
+                    out_path = os.path.join(os.getcwd(), out_path)
+                if os.path.exists(out_path):
+                    try:
+                        with open(out_path, 'rb') as f:
+                            data = f.read()
+                        # garantir /bin existe
+                        if not self.fs.find_item('bin', 2):
+                            slot = self.fs.find_slot()
+                            if slot != -1:
+                                self.fs.entries[slot] = {'type':2,'name':'bin','path':'/','content':''}
+                        slot = self.fs.find_slot()
+                        if slot != -1:
+                            self.fs.entries[slot] = {'type':1,'name':os.path.basename(out_path),'path':'/bin','content':data}
+                            print(f"Arquivo compilado importado como {os.path.basename(out_path)} em /bin")
+                        else:
+                            print("Sistema de arquivos cheio; compilado permanece no filesystem real:", out_path)
+                    except Exception as e:
+                        print(f"Falha ao importar saida: {e}")
+            elif out_file and p.returncode != 0:
+                # erro: diagnóstico mais amigável
+                if p.stderr and 'cc1' in p.stderr:
+                    print("Erro: gcc parece incompleto dentro deste ambiente (cc1 ausente ou não executável).")
+                    print("Soluções possíveis: (1) Rebuild o initramfs com INCLUDE_GCC=1 completo; (2) Copie /usr/lib/gcc do host para o initramfs; (3) Compile localmente no host e importe o binário.")
+                else:
+                    print("gcc terminou com erro; ver output acima para detalhes")
+        except FileNotFoundError:
+            print("gcc nao encontrado no sistema")
+        except Exception as e:
+            print(f"Erro ao executar gcc: {e}")
+        finally:
+            for p in temp_files:
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
     def cmd_reboot(self):
         print("Reiniciando...")
         self.fs = FileSystem()
@@ -334,6 +476,13 @@ class BKSXShell:
             file_entry = self.fs.find_by_fullpath(filename)
         else:
             file_entry = self.fs.find_item(filename, 1)
+
+        if not file_entry:
+            # tentar achar por nome em qualquer lugar (busca global)
+            for e in self.fs.entries:
+                if e['type'] == 1 and e['name'].lower() == filename.lower():
+                    file_entry = e
+                    break
 
         if not file_entry:
             print("Arquivo nao encontrado")
