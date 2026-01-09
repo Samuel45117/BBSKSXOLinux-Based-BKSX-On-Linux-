@@ -153,9 +153,12 @@ echo "--- /bin contents (from initramfs) ---"
 ls -la /bin || true
 # também mostrar arquivo e ldd para arquivos .bef para diagnóstico
 if command -v file >/dev/null 2>&1; then
-  for f in /bin/*.bef 2>/dev/null; do
-    echo "file: $f"; file "$f" || true
-    echo "ldd: $f"; ldd "$f" 2>&1 || true
+  for f in /bin/*.bef; do
+    [ -e "$f" ] || continue
+    echo "file: $f"
+    file "$f" || true
+    echo "ldd: $f"
+    ldd "$f" 2>&1 || true
   done
 fi
 
