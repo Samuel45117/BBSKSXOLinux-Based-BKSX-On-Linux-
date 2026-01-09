@@ -214,7 +214,7 @@ class BKSXShell:
             filename = filename[:31]
         
         print("\nEditor BAE - Digite o conteudo (linha vazia para finalizar)")
-        print("(DICA: Shift+Enter não é detectável no terminal; para inserir uma linha vazia digite um único espaço e Enter. Pressione Enter sem digitar nada para salvar.)")
+        print("(DICA: Shift+Enter não é detectável no terminal; use '\\' (barra invertida) numa linha para inserir uma linha vazia. Pressione Enter sem digitar nada para salvar.)")
         print("-----------------------------------------------------------")
         
         lines = []
@@ -223,11 +223,11 @@ class BKSXShell:
                 line = input()
                 # comportamento desejado:
                 #  - linha vazia ("") => finalizar e salvar
-                #  - linha contendo apenas um espaço (" ") => inserir uma linha vazia e continuar (simula Shift+Enter)
+                #  - linha contendo apenas '\\' ou um único espaço => inserir uma linha vazia e continuar (simula Shift+Enter)
                 #  - qualquer outro conteúdo => adicionar normalmente
                 if line == '':
                     break
-                if line == ' ':
+                if line in ('\\', ' '):
                     lines.append('')
                     continue
                 lines.append(line)
